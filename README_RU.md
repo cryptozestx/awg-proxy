@@ -141,9 +141,10 @@ sudo ./awg-proxy tunnel -c my_vpn.conf --rules tunnel.rules
 exclude_ip = 203.0.113.10
 exclude_cidr = 198.51.100.0/24
 exclude_domain = *.delimobil.*
+exclude_domain = *.guido.st.delimobil.*
 ```
 
-`exclude_ip` и `exclude_cidr` добавляют прямые маршруты через исходный default gateway. `exclude_domain` требует управления DNS в режиме tunnel и несовместим с `--no-dns`. Доменные правила работают только для приложений, которые используют системный DNS. Приложения с DNS-over-HTTPS или собственным resolver могут не попасть под доменное исключение.
+`exclude_ip` и `exclude_cidr` добавляют прямые маршруты через исходный default gateway. Добавляйте по одному `exclude_domain` на строку; списки доменов через запятую не поддерживаются. В доменных правилах `*` работает только как wildcard целой метки, например `*.example.*`, а не как substring wildcard вида `*example.com`. `exclude_domain` требует управления DNS в режиме tunnel и несовместим с `--no-dns`. Когда доменные правила включены, `awg-proxy` снимает snapshot исходных системных DNS до изменения DNS, маршрутизирует эти DNS вне туннеля и использует их только для исключённых доменов; остальные DNS-запросы продолжают идти в `[Interface] DNS`. Доменные правила работают только для приложений, которые используют системный DNS. Приложения с DNS-over-HTTPS или собственным resolver могут не попасть под доменное исключение.
 
 ---
 

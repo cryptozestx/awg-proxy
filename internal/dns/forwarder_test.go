@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -59,6 +60,32 @@ func startFakeDNSServer(t *testing.T, name string, ip string) (string, func()) {
 				},
 				A: net.ParseIP(ip).To4(),
 			})
+		}
+		if err := w.WriteMsg(resp); err != nil {
+			t.Errorf("write DNS response: %v", err)
+		}
+	})
+}
+
+func startRecordingDNSServer(t *testing.T, ip string, queries *[]string) (string, func()) {
+	t.Helper()
+
+	return startFakeDNSServerFunc(t, func(w dns.ResponseWriter, req *dns.Msg) {
+		resp := new(dns.Msg)
+		resp.SetReply(req)
+		if len(req.Question) > 0 {
+			*queries = append(*queries, req.Question[0].Name)
+			if req.Question[0].Qtype == dns.TypeA {
+				resp.Answer = append(resp.Answer, &dns.A{
+					Hdr: dns.RR_Header{
+						Name:   req.Question[0].Name,
+						Rrtype: dns.TypeA,
+						Class:  dns.ClassINET,
+						Ttl:    30,
+					},
+					A: net.ParseIP(ip).To4(),
+				})
+			}
 		}
 		if err := w.WriteMsg(resp); err != nil {
 			t.Errorf("write DNS response: %v", err)
@@ -209,6 +236,105 @@ func TestDomainBypassRuntimeForwarderHandlesARecord(t *testing.T) {
 	prefixes, _, _ := routes.snapshot()
 	if len(prefixes) != 1 || prefixes[0] != want {
 		t.Fatalf("prefixes = %v, want [%v]", prefixes, want)
+	}
+}
+
+func TestDomainBypassRuntimeUsesBypassUpstreamForMatchingQuery(t *testing.T) {
+	var tunnelQueries []string
+	tunnelAddr, stopTunnel := startRecordingDNSServer(t, "203.0.113.9", &tunnelQueries)
+	defer stopTunnel()
+
+	var bypassQueries []string
+	bypassAddr, stopBypass := startRecordingDNSServer(t, "192.168.64.5", &bypassQueries)
+	defer stopBypass()
+
+	routes := &fakeDynamicBypassRoutes{}
+	runtime := NewDomainBypassRuntime()
+	if err := runtime.Start(context.Background(), DomainBypassConfig{
+		ListenAddr:      "127.0.0.1:0",
+		TunnelUpstreams: []string{tunnelAddr},
+		BypassUpstreams: []string{bypassAddr},
+		Rules:           []DomainRule{{Pattern: "*.delimobil.*"}},
+		Routes:          routes,
+	}); err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+	defer runtime.Close()
+
+	client := &dns.Client{}
+	msg := new(dns.Msg)
+	msg.SetQuestion("guido.st.delimobil.ru.", dns.TypeA)
+	resp, _, err := client.Exchange(msg, runtime.Addr())
+	if err != nil {
+		t.Fatalf("DNS exchange failed: %v", err)
+	}
+	if len(resp.Answer) != 1 {
+		t.Fatalf("answers = %d, want 1", len(resp.Answer))
+	}
+	answer := resp.Answer[0].(*dns.A)
+	if got := answer.A.String(); got != "192.168.64.5" {
+		t.Fatalf("answer IP = %s, want 192.168.64.5", got)
+	}
+	if len(tunnelQueries) != 0 {
+		t.Fatalf("tunnel queries = %v, want none", tunnelQueries)
+	}
+	if !reflect.DeepEqual(bypassQueries, []string{"guido.st.delimobil.ru."}) {
+		t.Fatalf("bypass queries = %v, want guido query", bypassQueries)
+	}
+
+	prefixes, _, _ := routes.snapshot()
+	want := netip.MustParsePrefix("192.168.64.5/32")
+	if len(prefixes) != 1 || prefixes[0] != want {
+		t.Fatalf("prefixes = %v, want [%v]", prefixes, want)
+	}
+}
+
+func TestDomainBypassRuntimeUsesTunnelUpstreamForNonMatchingQuery(t *testing.T) {
+	var tunnelQueries []string
+	tunnelAddr, stopTunnel := startRecordingDNSServer(t, "203.0.113.9", &tunnelQueries)
+	defer stopTunnel()
+
+	var bypassQueries []string
+	bypassAddr, stopBypass := startRecordingDNSServer(t, "192.168.64.5", &bypassQueries)
+	defer stopBypass()
+
+	routes := &fakeDynamicBypassRoutes{}
+	runtime := NewDomainBypassRuntime()
+	if err := runtime.Start(context.Background(), DomainBypassConfig{
+		ListenAddr:      "127.0.0.1:0",
+		TunnelUpstreams: []string{tunnelAddr},
+		BypassUpstreams: []string{bypassAddr},
+		Rules:           []DomainRule{{Pattern: "*.delimobil.*"}},
+		Routes:          routes,
+	}); err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+	defer runtime.Close()
+
+	client := &dns.Client{}
+	msg := new(dns.Msg)
+	msg.SetQuestion("openai.com.", dns.TypeA)
+	resp, _, err := client.Exchange(msg, runtime.Addr())
+	if err != nil {
+		t.Fatalf("DNS exchange failed: %v", err)
+	}
+	if len(resp.Answer) != 1 {
+		t.Fatalf("answers = %d, want 1", len(resp.Answer))
+	}
+	answer := resp.Answer[0].(*dns.A)
+	if got := answer.A.String(); got != "203.0.113.9" {
+		t.Fatalf("answer IP = %s, want 203.0.113.9", got)
+	}
+	if !reflect.DeepEqual(tunnelQueries, []string{"openai.com."}) {
+		t.Fatalf("tunnel queries = %v, want openai query", tunnelQueries)
+	}
+	if len(bypassQueries) != 0 {
+		t.Fatalf("bypass queries = %v, want none", bypassQueries)
+	}
+
+	prefixes, _, _ := routes.snapshot()
+	if len(prefixes) != 0 {
+		t.Fatalf("prefixes = %v, want empty", prefixes)
 	}
 }
 

@@ -17,10 +17,12 @@ import (
 const minDomainBypassTTL = 10 * time.Minute
 
 type DomainBypassConfig struct {
-	ListenAddr string
-	Upstream   string
-	Rules      []DomainRule
-	Routes     DynamicRouteAdder
+	ListenAddr      string
+	Upstream        string
+	TunnelUpstreams []string
+	BypassUpstreams []string
+	Rules           []DomainRule
+	Routes          DynamicRouteAdder
 }
 
 type DNSAnswer struct {
@@ -66,8 +68,14 @@ func (r *DNSDomainBypassRuntime) Start(ctx context.Context, config DomainBypassC
 	if config.ListenAddr == "" {
 		config.ListenAddr = "127.0.0.1:0"
 	}
-	if config.Upstream == "" {
-		return fmt.Errorf("domain bypass upstream is empty")
+	if len(config.TunnelUpstreams) == 0 && config.Upstream != "" {
+		config.TunnelUpstreams = []string{config.Upstream}
+	}
+	if len(config.TunnelUpstreams) == 0 {
+		return fmt.Errorf("domain bypass tunnel upstreams are empty")
+	}
+	if len(config.BypassUpstreams) == 0 {
+		config.BypassUpstreams = append([]string(nil), config.TunnelUpstreams...)
 	}
 
 	packetConn, err := net.ListenPacket("udp", config.ListenAddr)
@@ -252,7 +260,12 @@ func (r *DNSDomainBypassRuntime) handleDNS(w dns.ResponseWriter, req *dns.Msg) {
 	}
 
 	client := &dns.Client{Net: "udp"}
-	resp, _, err := client.Exchange(req, config.Upstream)
+	useBypass := requestMatchesDomainRules(req, config.Rules)
+	upstreams := config.TunnelUpstreams
+	if useBypass {
+		upstreams = config.BypassUpstreams
+	}
+	resp, err := exchangeDNS(client, req, upstreams, useBypass)
 	if err != nil {
 		_ = w.WriteMsg(serverFailure(req))
 		return
@@ -267,6 +280,46 @@ func (r *DNSDomainBypassRuntime) handleDNS(w dns.ResponseWriter, req *dns.Msg) {
 	}
 
 	_ = w.WriteMsg(resp)
+}
+
+func requestMatchesDomainRules(req *dns.Msg, rules []DomainRule) bool {
+	if req == nil {
+		return false
+	}
+	for _, question := range req.Question {
+		if domainRulesMatch(rules, question.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+func exchangeDNS(client *dns.Client, req *dns.Msg, upstreams []string, retryNameError bool) (*dns.Msg, error) {
+	if client == nil {
+		client = &dns.Client{Net: "udp"}
+	}
+	var firstNameError *dns.Msg
+	var lastErr error
+	for _, upstream := range upstreams {
+		resp, _, err := client.Exchange(req, upstream)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if !retryNameError || resp.Rcode != dns.RcodeNameError {
+			return resp, nil
+		}
+		if firstNameError == nil {
+			firstNameError = resp
+		}
+	}
+	if firstNameError != nil {
+		return firstNameError, nil
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("no DNS upstreams configured")
 }
 
 func collectDNSAAnswersForQuestions(req *dns.Msg, resp *dns.Msg, rules []DomainRule) []DNSAnswer {

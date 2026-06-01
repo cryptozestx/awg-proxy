@@ -141,9 +141,10 @@ Example `tunnel.rules`:
 exclude_ip = 203.0.113.10
 exclude_cidr = 198.51.100.0/24
 exclude_domain = *.delimobil.*
+exclude_domain = *.guido.st.delimobil.*
 ```
 
-`exclude_ip` and `exclude_cidr` add direct routes through the original default gateway. `exclude_domain` requires tunnel DNS control; it is incompatible with `--no-dns`. Domain rules work only for applications that use system DNS. Applications using DNS-over-HTTPS or a private resolver may not be bypassed by domain rules.
+`exclude_ip` and `exclude_cidr` add direct routes through the original default gateway. Add one `exclude_domain` entry per line; comma-separated domain lists are not supported. In domain rules, `*` is a whole-label wildcard such as `*.example.*`, not a substring wildcard such as `*example.com`. `exclude_domain` requires tunnel DNS control; it is incompatible with `--no-dns`. When domain rules are enabled, `awg-proxy` snapshots the original system DNS servers before changing DNS, routes those DNS servers outside the tunnel, and uses them only for matching excluded domains; other DNS queries continue to use `[Interface] DNS`. Domain rules work only for applications that use system DNS. Applications using DNS-over-HTTPS or a private resolver may not be bypassed by domain rules.
 
 ---
 

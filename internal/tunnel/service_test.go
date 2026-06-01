@@ -158,6 +158,9 @@ func fakeDeps(dev *fakeDevice, routes *fakeRouteManager, dns *fakeDNSManager) De
 			}
 			return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
 		},
+		SystemDNS: func(context.Context) ([]string, error) {
+			return nil, nil
+		},
 		Wait: func(context.Context) error {
 			return nil
 		},
@@ -266,8 +269,11 @@ func TestRunStartsDomainRuntimeBeforeApplyingDNS(t *testing.T) {
 	if runtime.config.ListenAddr != "127.0.0.1:53" {
 		t.Fatalf("ListenAddr = %q, want 127.0.0.1:53", runtime.config.ListenAddr)
 	}
-	if runtime.config.Upstream != "1.1.1.1:53" {
-		t.Fatalf("Upstream = %q, want 1.1.1.1:53", runtime.config.Upstream)
+	if !reflect.DeepEqual(runtime.config.TunnelUpstreams, []string{"1.1.1.1:53"}) {
+		t.Fatalf("TunnelUpstreams = %q, want [1.1.1.1:53]", runtime.config.TunnelUpstreams)
+	}
+	if !reflect.DeepEqual(runtime.config.BypassUpstreams, []string{"1.1.1.1:53"}) {
+		t.Fatalf("BypassUpstreams = %q, want [1.1.1.1:53]", runtime.config.BypassUpstreams)
 	}
 	if len(runtime.config.Rules) != 1 || runtime.config.Rules[0].Pattern != "*.delimobil.*" {
 		t.Fatalf("DomainRules = %#v, want *.delimobil.*", runtime.config.Rules)
@@ -281,6 +287,45 @@ func TestRunStartsDomainRuntimeBeforeApplyingDNS(t *testing.T) {
 	}
 	if wrappedRoutes.DynamicBypassRoutes != dynamicRoutes {
 		t.Fatalf("wrapped Routes = %#v, want injected dynamic routes", wrappedRoutes.DynamicBypassRoutes)
+	}
+}
+
+func TestRunDomainRulesUseDiscoveredSystemDNSForBypass(t *testing.T) {
+	dev := &fakeDevice{name: "utun99"}
+	routes := &fakeRouteManager{}
+	dns := &fakeDNSManager{}
+	deps := fakeDeps(dev, routes, dns)
+	var calls []string
+	runtime := &fakeDomainRuntime{calls: &calls}
+	deps.DomainRuntimeFactory = func() dnsruntime.DomainBypassRuntime {
+		return runtime
+	}
+	deps.DynamicRoutesFactory = func(routing.DefaultRoute) routing.DynamicBypassRoutes {
+		return &fakeDynamicRoutes{calls: &calls}
+	}
+	deps.SystemDNS = func(context.Context) ([]string, error) {
+		return []string{"10.1.5.7", "10.1.5.5"}, nil
+	}
+	path := writeTempRules(t, `exclude_domain = *.delimobil.*`)
+
+	err := RunWithDeps(context.Background(), validTunnelConfig(), Options{RulesPath: path}, deps)
+	if err != nil {
+		t.Fatalf("RunWithDeps returned error: %v", err)
+	}
+
+	if !reflect.DeepEqual(runtime.config.TunnelUpstreams, []string{"1.1.1.1:53"}) {
+		t.Fatalf("TunnelUpstreams = %v, want [1.1.1.1:53]", runtime.config.TunnelUpstreams)
+	}
+	wantBypass := []string{"10.1.5.7:53", "10.1.5.5:53"}
+	if !reflect.DeepEqual(runtime.config.BypassUpstreams, wantBypass) {
+		t.Fatalf("BypassUpstreams = %v, want %v", runtime.config.BypassUpstreams, wantBypass)
+	}
+	wantStatic := []netip.Prefix{
+		netip.MustParsePrefix("10.1.5.7/32"),
+		netip.MustParsePrefix("10.1.5.5/32"),
+	}
+	if !reflect.DeepEqual(routes.lastPlan.StaticBypassCIDRs, wantStatic) {
+		t.Fatalf("StaticBypassCIDRs = %v, want %v", routes.lastPlan.StaticBypassCIDRs, wantStatic)
 	}
 }
 
@@ -410,7 +455,7 @@ func TestRunDryRunDomainRulesDoNotUseInjectedRuntimeFactories(t *testing.T) {
 	}
 
 	commands := recorder.Commands()
-	if !slices.Contains(commands, "start domain bypass DNS runtime 127.0.0.1:53 upstream 1.1.1.1:53") {
+	if !slices.Contains(commands, "start domain bypass DNS runtime 127.0.0.1:53 tunnel upstreams 1.1.1.1:53 bypass upstreams 1.1.1.1:53") {
 		t.Fatalf("commands = %#v, want domain runtime dry-run intent", commands)
 	}
 	if !slices.Contains(commands, "set DNS servers 127.0.0.1") {
@@ -441,8 +486,8 @@ func TestRunDomainRuntimeUsesBracketedIPv6DNSUpstream(t *testing.T) {
 		t.Fatalf("RunWithDeps returned error: %v", err)
 	}
 
-	if runtime.config.Upstream != "[2001:4860:4860::8888]:53" {
-		t.Fatalf("Upstream = %q, want [2001:4860:4860::8888]:53", runtime.config.Upstream)
+	if !reflect.DeepEqual(runtime.config.TunnelUpstreams, []string{"[2001:4860:4860::8888]:53"}) {
+		t.Fatalf("TunnelUpstreams = %q, want [[2001:4860:4860::8888]:53]", runtime.config.TunnelUpstreams)
 	}
 }
 

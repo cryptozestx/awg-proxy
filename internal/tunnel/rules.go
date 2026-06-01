@@ -81,6 +81,9 @@ func LoadRules(path string) (Rules, error) {
 			}
 			rules.StaticBypass = append(rules.StaticBypass, prefix.Masked())
 		case "exclude_domain":
+			if err := dnsruntime.ValidateDomainPattern(value); err != nil {
+				return rules, fmt.Errorf("parse tunnel rules %s:%d: invalid exclude_domain %q: %w", path, lineNo, value, err)
+			}
 			rules.DomainRules = append(rules.DomainRules, dnsruntime.DomainRule{Pattern: value})
 		default:
 			return rules, fmt.Errorf("parse tunnel rules %s:%d: unknown key %q", path, lineNo, key)
