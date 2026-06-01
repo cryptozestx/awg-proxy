@@ -2,6 +2,7 @@ package dns
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"strings"
 	"time"
@@ -35,6 +36,28 @@ func domainRulesMatch(rules []DomainRule, host string) bool {
 
 func normalizeDomainPattern(pattern string) string {
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(pattern)), ".")
+}
+
+func ValidateDomainPattern(pattern string) error {
+	pattern = normalizeDomainPattern(pattern)
+	if pattern == "" {
+		return fmt.Errorf("domain pattern is empty")
+	}
+	for _, part := range strings.Split(pattern, ".") {
+		if part == "" {
+			return fmt.Errorf("domain pattern contains an empty label")
+		}
+		if strings.ContainsAny(part, ", \t\r\n") {
+			return fmt.Errorf("domain pattern label %q contains a separator; use one exclude_domain per line", part)
+		}
+		if strings.ContainsAny(part, "/:?#[]@") {
+			return fmt.Errorf("domain pattern label %q contains URL syntax; use only the hostname", part)
+		}
+		if strings.Contains(part, "*") && part != "*" {
+			return fmt.Errorf("wildcard must be a whole domain label, got %q", part)
+		}
+	}
+	return nil
 }
 
 func matchDomainGlob(pattern, host string) bool {

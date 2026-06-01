@@ -34,6 +34,7 @@ type Deps struct {
 	DomainRuntimeFactory func() dnsruntime.DomainBypassRuntime
 	DynamicRoutesFactory routing.DynamicBypassRouteFactory
 	Lookup               func(string) ([]netip.Addr, error)
+	SystemDNS            dnsruntime.SystemDNSDiscovery
 	Wait                 func(context.Context) error
 }
 
@@ -54,6 +55,7 @@ func Run(cfg *config.AWGConfig, opts Options) error {
 			},
 			DNSManager: dryRunDNSManager{Recorder: runner},
 			Lookup:     netipLookup,
+			SystemDNS:  dnsruntime.NewPlatformSystemDNSDiscovery(runner),
 			Wait: func(context.Context) error {
 				return nil
 			},
@@ -68,6 +70,7 @@ func Run(cfg *config.AWGConfig, opts Options) error {
 		RouteManager:  routing.NewPlatformManager(platform.ExecRunner{}),
 		DNSManager:    dnsruntime.NewPlatformManager(platform.ExecRunner{}),
 		Lookup:        netipLookup,
+		SystemDNS:     dnsruntime.NewPlatformSystemDNSDiscovery(platform.ExecRunner{}),
 		Wait:          waitForSignal,
 	}
 	return RunWithDeps(ctx, cfg, opts, deps)
@@ -122,6 +125,11 @@ func RunWithDeps(ctx context.Context, cfg *config.AWGConfig, opts Options, deps 
 	if deps.Lookup == nil {
 		return fmt.Errorf("tunnel dependency Lookup is nil")
 	}
+	if deps.SystemDNS == nil {
+		deps.SystemDNS = func(context.Context) ([]string, error) {
+			return nil, nil
+		}
+	}
 	if deps.Wait == nil {
 		return fmt.Errorf("tunnel dependency Wait is nil")
 	}
@@ -163,6 +171,19 @@ func RunWithDeps(ctx context.Context, cfg *config.AWGConfig, opts Options, deps 
 	}
 	if opts.NoDNS && rules.HasDomainRules() {
 		return fmt.Errorf("domain bypass rules require tunnel DNS control; remove --no-dns or remove exclude_domain rules")
+	}
+	systemDNSServers := []string(nil)
+	if rules.HasDomainRules() && !opts.NoDNS {
+		discovered, err := deps.SystemDNS(ctx)
+		if err != nil {
+			return err
+		}
+		systemDNSServers = tunnelDNSCandidates(discovered)
+		if len(systemDNSServers) > 0 {
+			logTunnelProgress(opts, "System DNS for domain bypass: %s.", strings.Join(systemDNSServers, ", "))
+		} else {
+			logTunnelProgress(opts, "System DNS discovery returned no usable servers; domain bypass DNS will use tunnel DNS.")
+		}
 	}
 
 	mtu := cfg.Interface.MTU
@@ -211,7 +232,8 @@ func RunWithDeps(ctx context.Context, cfg *config.AWGConfig, opts Options, deps 
 	}
 	logTunnelProgress(opts, "Default route: gateway %s dev %s.", defaultRoute.Gateway, defaultRoute.Device)
 
-	plan := routing.BuildTunnelPlan(endpoint, rules)
+	planRules := rulesWithSystemDNSBypass(rules, systemDNSServers)
+	plan := routing.BuildTunnelPlan(endpoint, planRules)
 	logTunnelProgress(opts, "Applying tunnel routes...")
 	if err := deps.RouteManager.Apply(ctx, dev.Name(), plan, defaultRoute, cleanup); err != nil {
 		return err
@@ -225,11 +247,17 @@ func RunWithDeps(ctx context.Context, cfg *config.AWGConfig, opts Options, deps 
 		}
 		cleanup.Add("delete dynamic domain bypass routes", dynamicRoutes.Close)
 		runtime := deps.DomainRuntimeFactory()
+		tunnelUpstreams := dnsUpstreams(dnsServers)
+		bypassUpstreams := dnsUpstreams(systemDNSServers)
+		if len(bypassUpstreams) == 0 {
+			bypassUpstreams = append([]string(nil), tunnelUpstreams...)
+		}
 		if err := runtime.Start(ctx, dnsruntime.DomainBypassConfig{
-			ListenAddr: "127.0.0.1:53",
-			Upstream:   net.JoinHostPort(dnsServers[0], "53"),
-			Rules:      rules.DNSDomainRules(),
-			Routes:     dynamicRoutes,
+			ListenAddr:      "127.0.0.1:53",
+			TunnelUpstreams: tunnelUpstreams,
+			BypassUpstreams: bypassUpstreams,
+			Rules:           rules.DNSDomainRules(),
+			Routes:          dynamicRoutes,
 		}); err != nil {
 			return err
 		}
@@ -287,6 +315,53 @@ func logTunnelProgress(opts Options, format string, args ...any) {
 		return
 	}
 	fmt.Printf("[awg-proxy] "+format+"\n", args...)
+}
+
+func rulesWithSystemDNSBypass(rules Rules, servers []string) Rules {
+	result := Rules{
+		StaticBypass: rules.StaticBypassCIDRs(),
+		DomainRules:  rules.DNSDomainRules(),
+	}
+	seen := make(map[netip.Prefix]bool)
+	for _, prefix := range result.StaticBypass {
+		seen[prefix] = true
+	}
+	for _, server := range servers {
+		addr, err := netip.ParseAddr(server)
+		if err != nil || !addr.Is4() {
+			continue
+		}
+		prefix := netip.PrefixFrom(addr, 32)
+		if seen[prefix] {
+			continue
+		}
+		seen[prefix] = true
+		result.StaticBypass = append(result.StaticBypass, prefix)
+	}
+	return result
+}
+
+func tunnelDNSCandidates(servers []string) []string {
+	result := make([]string, 0, len(servers))
+	seen := make(map[string]bool)
+	for _, server := range servers {
+		server = strings.TrimSpace(server)
+		addr, err := netip.ParseAddr(server)
+		if err != nil || !addr.IsValid() || addr.IsLoopback() || addr.IsUnspecified() || addr.IsMulticast() || seen[addr.String()] {
+			continue
+		}
+		seen[addr.String()] = true
+		result = append(result, addr.String())
+	}
+	return result
+}
+
+func dnsUpstreams(servers []string) []string {
+	upstreams := make([]string, 0, len(servers))
+	for _, server := range servers {
+		upstreams = append(upstreams, net.JoinHostPort(server, "53"))
+	}
+	return upstreams
 }
 
 func tunnelDNSServers(servers []string) ([]string, error) {
@@ -486,7 +561,7 @@ func (r dryRunDomainBypassRuntime) Start(ctx context.Context, config dnsruntime.
 		return err
 	}
 	if r.Recorder != nil {
-		r.Recorder.RecordDryRun(fmt.Sprintf("start domain bypass DNS runtime %s upstream %s", config.ListenAddr, config.Upstream))
+		r.Recorder.RecordDryRun(fmt.Sprintf("start domain bypass DNS runtime %s tunnel upstreams %s bypass upstreams %s", config.ListenAddr, strings.Join(config.TunnelUpstreams, ", "), strings.Join(config.BypassUpstreams, ", ")))
 	}
 	return nil
 }

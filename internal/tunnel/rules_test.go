@@ -64,17 +64,29 @@ func TestLoadRulesRejectsUnknownKey(t *testing.T) {
 }
 
 func TestRulesHasDomainRules(t *testing.T) {
-	path := writeTempRules(t, `exclude_domain = *.delimobil.*`)
+	path := writeTempRules(t, `
+exclude_domain = *.delimobil.*
+exclude_domain = *.guido.st.delimobil.*
+`)
 
 	rules, err := LoadRules(path)
 	if err != nil {
 		t.Fatalf("LoadRules returned error: %v", err)
 	}
-	if len(rules.DomainRules) != 1 {
-		t.Fatalf("DomainRules len = %d, want 1", len(rules.DomainRules))
+	if len(rules.DomainRules) != 2 {
+		t.Fatalf("DomainRules len = %d, want 2", len(rules.DomainRules))
 	}
 	if !rules.HasDomainRules() {
 		t.Fatalf("HasDomainRules = false, want true")
+	}
+}
+
+func TestLoadRulesRejectsInvalidDomainRule(t *testing.T) {
+	path := writeTempRules(t, `exclude_domain = *.delimobil.*, *guido.st.delimobil.*`)
+
+	_, err := LoadRules(path)
+	if err == nil {
+		t.Fatalf("LoadRules succeeded, want error")
 	}
 }
 
