@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -117,9 +118,15 @@ func (w *WorkerManager) Start(configPath, rulesPath string) error {
 	if err := os.Remove(w.cfg.StopFile); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("clear stale stop file: %w", err)
 	}
+	if err := os.Remove(w.cfg.PIDFile); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("clear stale pid file: %w", err)
+	}
+	if err := os.Remove(w.cfg.LogFile); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("clear stale worker log: %w", err)
+	}
 
 	shellCmd := fmt.Sprintf(
-		`nohup %q tunnel -c %q --rules %q --stop-file %q </dev/null >%q 2>&1 & echo $! > %q; disown; exit 0`,
+		`%q tunnel -c %q --rules %q --stop-file %q </dev/null >%q 2>&1 & echo $! > %q; exit 0`,
 		w.cfg.SelfPath, configPath, rulesPath, w.cfg.StopFile, w.cfg.LogFile, w.cfg.PIDFile,
 	)
 	if err := w.cfg.Elevate.RunElevated(context.Background(), shellCmd, "awg-proxy wants to configure the VPN tunnel."); err != nil {
@@ -131,10 +138,33 @@ func (w *WorkerManager) Start(configPath, rulesPath string) error {
 		return fmt.Errorf("worker did not write pid: %w", err)
 	}
 	if !w.cfg.PIDAlive(pid) {
-		return fmt.Errorf("worker pid %d is not alive", pid)
+		return w.workerExitedError(pid)
 	}
 	w.markRunning(pid)
 	return nil
+}
+
+func (w *WorkerManager) workerExitedError(pid int) error {
+	var tail string
+	for attempt := 0; attempt < 10; attempt++ {
+		logText, err := os.ReadFile(w.cfg.LogFile)
+		if err == nil {
+			tail = strings.TrimSpace(string(logText))
+			if tail != "" {
+				break
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if tail == "" {
+		return fmt.Errorf("worker pid %d is not alive", pid)
+	}
+
+	const maxLogChars = 400
+	if len(tail) > maxLogChars {
+		tail = tail[len(tail)-maxLogChars:]
+	}
+	return fmt.Errorf("worker exited during startup (pid %d): %s", pid, tail)
 }
 
 // Stop signals the worker to exit by creating the stop file (a sentinel

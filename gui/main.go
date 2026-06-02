@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -15,6 +16,21 @@ import (
 )
 
 func main() {
+	if shouldRunCLI(os.Args) {
+		if err := app.Run(os.Args); err != nil {
+			fmt.Fprintf(os.Stderr, "awg-proxy: %v\n", err)
+			var usageErr app.UsageError
+			if errors.As(err, &usageErr) {
+				if usageErr.BlankLineBeforeUsage {
+					fmt.Fprintln(os.Stderr)
+				}
+				app.PrintUsage(os.Stderr)
+			}
+			os.Exit(1)
+		}
+		return
+	}
+
 	self, err := os.Executable()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "awg-proxy gui: locate executable: %v\n", err)
@@ -51,5 +67,17 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "awg-proxy gui: wails: %v\n", err)
 		os.Exit(1)
+	}
+}
+
+func shouldRunCLI(args []string) bool {
+	if len(args) <= 1 {
+		return false
+	}
+	switch args[1] {
+	case "shell", "run", "server", "app", "tunnel":
+		return true
+	default:
+		return false
 	}
 }

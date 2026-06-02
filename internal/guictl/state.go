@@ -12,6 +12,8 @@ import (
 type State struct {
 	ConfigPath       string    `json:"configPath"`
 	ConfigImportedAt time.Time `json:"configImportedAt"`
+	Running          bool      `json:"-"`
+	RunningSince     *string   `json:"-"`
 }
 
 // StateStore reads and writes State as JSON in an atomic fashion.

@@ -22,6 +22,7 @@ type fakeWorker struct {
 	started []startCall
 	stopped int
 	err     error
+	running bool
 }
 
 type startCall struct {
@@ -33,6 +34,9 @@ func (f *fakeWorker) Start(config, rules string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.started = append(f.started, startCall{config, rules})
+	if f.err == nil {
+		f.running = true
+	}
 	return f.err
 }
 
@@ -40,10 +44,17 @@ func (f *fakeWorker) Stop() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stopped++
+	if f.err == nil {
+		f.running = false
+	}
 	return f.err
 }
 
-func (f *fakeWorker) Running() bool { return false }
+func (f *fakeWorker) Running() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.running
+}
 
 type capturingEvents struct {
 	mu     sync.Mutex
@@ -164,6 +175,45 @@ func TestManagerStartProxyDelegatesToWorker(t *testing.T) {
 	defer events.mu.Unlock()
 	if len(events.events) == 0 || events.events[len(events.events)-1].name != "proxyStateChanged" {
 		t.Fatalf("last event = %+v, want proxyStateChanged", events.events)
+	}
+}
+
+func TestManagerGetStateIncludesLiveWorkerState(t *testing.T) {
+	mgr, worker, _, confPath := setupManager(t)
+	writeValidAWGConf(t, confPath)
+	if err := mgr.ImportConfig(confPath); err != nil {
+		t.Fatalf("ImportConfig: %v", err)
+	}
+	if err := mgr.StartProxy(context.Background()); err != nil {
+		t.Fatalf("StartProxy: %v", err)
+	}
+
+	state, _, err := mgr.GetState()
+	if err != nil {
+		t.Fatalf("GetState: %v", err)
+	}
+	if !state.Running {
+		t.Fatalf("state.Running = false, want true")
+	}
+	if state.RunningSince == nil {
+		t.Fatalf("state.RunningSince is nil, want start time")
+	}
+
+	if err := mgr.StopProxy(context.Background()); err != nil {
+		t.Fatalf("StopProxy: %v", err)
+	}
+	if worker.Running() {
+		t.Fatalf("worker still running after StopProxy")
+	}
+	state, _, err = mgr.GetState()
+	if err != nil {
+		t.Fatalf("GetState after stop: %v", err)
+	}
+	if state.Running {
+		t.Fatalf("state.Running = true after stop, want false")
+	}
+	if state.RunningSince != nil {
+		t.Fatalf("state.RunningSince = %v after stop, want nil", state.RunningSince)
 	}
 }
 

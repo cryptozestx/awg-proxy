@@ -41,6 +41,22 @@ func TestParseCLITunnelRulesPath(t *testing.T) {
 	}
 }
 
+func TestParseCLIRecognizesGUIWorkerTunnelArgs(t *testing.T) {
+	opts, err := ParseCLI([]string{"awg-proxy", "tunnel", "-c", "current.conf", "--rules", "rules.conf", "--stop-file", "stop"})
+	if err != nil {
+		t.Fatalf("ParseCLI returned error: %v", err)
+	}
+	if opts.Tunnel.ConfigPath != "current.conf" {
+		t.Fatalf("Tunnel.ConfigPath = %q, want current.conf", opts.Tunnel.ConfigPath)
+	}
+	if opts.Tunnel.RulesPath != "rules.conf" {
+		t.Fatalf("Tunnel.RulesPath = %q, want rules.conf", opts.Tunnel.RulesPath)
+	}
+	if opts.Tunnel.StopFile != "stop" {
+		t.Fatalf("Tunnel.StopFile = %q, want stop", opts.Tunnel.StopFile)
+	}
+}
+
 func TestParseCLIDefaultsFlagOnlyInvocationToShell(t *testing.T) {
 	opts, err := ParseCLI([]string{"awg-proxy", "-c", "amnezia.conf"})
 	if err != nil {

@@ -19,6 +19,8 @@ import (
 
 const endpointLookupTimeout = 10 * time.Second
 
+var domainDNSListenHosts = []string{"127.0.0.1", "127.0.0.2", "127.0.0.3", "127.0.0.4"}
+
 type Options struct {
 	ConfigPath string
 	RulesPath  string
@@ -33,14 +35,15 @@ type Options struct {
 }
 
 type Deps struct {
-	DeviceFactory        DeviceFactory
-	RouteManager         routing.Manager
-	DNSManager           dnsruntime.Manager
-	DomainRuntimeFactory func() dnsruntime.DomainBypassRuntime
-	DynamicRoutesFactory routing.DynamicBypassRouteFactory
-	Lookup               func(string) ([]netip.Addr, error)
-	SystemDNS            dnsruntime.SystemDNSDiscovery
-	Wait                 func(context.Context) error
+	DeviceFactory               DeviceFactory
+	RouteManager                routing.Manager
+	DNSManager                  dnsruntime.Manager
+	DomainRuntimeFactory        func() dnsruntime.DomainBypassRuntime
+	DynamicRoutesFactory        routing.DynamicBypassRouteFactory
+	DomainDNSListenHostPreparer func(context.Context, string, *CleanupStack) error
+	Lookup                      func(string) ([]netip.Addr, error)
+	SystemDNS                   dnsruntime.SystemDNSDiscovery
+	Wait                        func(context.Context) error
 }
 
 type DryRunRecorder interface {
@@ -115,6 +118,24 @@ func RunWithDeps(ctx context.Context, cfg *config.AWGConfig, opts Options, deps 
 		deps.DomainRuntimeFactory = func() dnsruntime.DomainBypassRuntime {
 			return dryRunDomainBypassRuntime{Recorder: recorder}
 		}
+		deps.DomainDNSListenHostPreparer = func(ctx context.Context, host string, cleanup *CleanupStack) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if host == "127.0.0.1" {
+				return nil
+			}
+			if recorder != nil {
+				recorder.RecordDryRun("add loopback alias " + host)
+			}
+			cleanup.Add("delete loopback alias "+host, func() error {
+				if recorder != nil {
+					recorder.RecordDryRun("delete loopback alias " + host)
+				}
+				return nil
+			})
+			return nil
+		}
 		deps.DynamicRoutesFactory = func(routing.DefaultRoute) routing.DynamicBypassRoutes {
 			return dryRunDynamicBypassRoutes{Recorder: recorder}
 		}
@@ -143,6 +164,9 @@ func RunWithDeps(ctx context.Context, cfg *config.AWGConfig, opts Options, deps 
 	}
 	if deps.DynamicRoutesFactory == nil {
 		deps.DynamicRoutesFactory = routing.NewPlatformDynamicBypassRoutes
+	}
+	if deps.DomainDNSListenHostPreparer == nil {
+		deps.DomainDNSListenHostPreparer = prepareDomainDNSListenHost
 	}
 
 	tcfg, err := ValidateConfig(cfg)
@@ -211,6 +235,40 @@ func RunWithDeps(ctx context.Context, cfg *config.AWGConfig, opts Options, deps 
 		go watchStopFile(stopCtx, opts.StopFile, stopCancel)
 	}
 
+	logTunnelProgress(opts, "Discovering default route...")
+	defaultRoute, err := deps.RouteManager.DefaultRoute(ctx)
+	if err != nil {
+		return err
+	}
+	logTunnelProgress(opts, "Default route: gateway %s dev %s.", defaultRoute.Gateway, defaultRoute.Device)
+
+	planRules := rulesWithSystemDNSBypass(rules, systemDNSServers)
+	plan := routing.BuildTunnelPlan(endpoint, planRules)
+	if rules.HasDomainRules() {
+		dynamicRoutes := staticAwareDynamicBypassRoutes{
+			DynamicBypassRoutes: deps.DynamicRoutesFactory(defaultRoute),
+			staticBypassCIDRs:   plan.StaticBypassCIDRs,
+		}
+		cleanup.Add("delete dynamic domain bypass routes", dynamicRoutes.Close)
+		runtime := deps.DomainRuntimeFactory()
+		tunnelUpstreams := dnsUpstreams(dnsServers)
+		bypassUpstreams := dnsUpstreams(systemDNSServers)
+		if len(bypassUpstreams) == 0 {
+			bypassUpstreams = append([]string(nil), tunnelUpstreams...)
+		}
+		domainDNSHost, err := startDomainRuntime(ctx, runtime, deps.DomainDNSListenHostPreparer, cleanup, dnsruntime.DomainBypassConfig{
+			TunnelUpstreams: tunnelUpstreams,
+			BypassUpstreams: bypassUpstreams,
+			Rules:           rules.DNSDomainRules(),
+			Routes:          dynamicRoutes,
+		})
+		if err != nil {
+			return err
+		}
+		cleanup.Add("stop domain bypass DNS runtime", runtime.Close)
+		dnsServers = []string{domainDNSHost}
+	}
+
 	logTunnelProgress(opts, "Creating native TUN device %s...", defaultTunnelName())
 	dev, err := deps.DeviceFactory.Create(defaultTunnelName(), mtu, opts.Verbose)
 	if err != nil {
@@ -236,45 +294,11 @@ func RunWithDeps(ctx context.Context, cfg *config.AWGConfig, opts Options, deps 
 	}
 	logTunnelProgress(opts, "AmneziaWG device started.")
 
-	logTunnelProgress(opts, "Discovering default route...")
-	defaultRoute, err := deps.RouteManager.DefaultRoute(ctx)
-	if err != nil {
-		return err
-	}
-	logTunnelProgress(opts, "Default route: gateway %s dev %s.", defaultRoute.Gateway, defaultRoute.Device)
-
-	planRules := rulesWithSystemDNSBypass(rules, systemDNSServers)
-	plan := routing.BuildTunnelPlan(endpoint, planRules)
 	logTunnelProgress(opts, "Applying tunnel routes...")
 	if err := deps.RouteManager.Apply(ctx, dev.Name(), plan, defaultRoute, cleanup); err != nil {
 		return err
 	}
 	logTunnelProgress(opts, "Tunnel routes applied.")
-
-	if rules.HasDomainRules() {
-		dynamicRoutes := staticAwareDynamicBypassRoutes{
-			DynamicBypassRoutes: deps.DynamicRoutesFactory(defaultRoute),
-			staticBypassCIDRs:   plan.StaticBypassCIDRs,
-		}
-		cleanup.Add("delete dynamic domain bypass routes", dynamicRoutes.Close)
-		runtime := deps.DomainRuntimeFactory()
-		tunnelUpstreams := dnsUpstreams(dnsServers)
-		bypassUpstreams := dnsUpstreams(systemDNSServers)
-		if len(bypassUpstreams) == 0 {
-			bypassUpstreams = append([]string(nil), tunnelUpstreams...)
-		}
-		if err := runtime.Start(ctx, dnsruntime.DomainBypassConfig{
-			ListenAddr:      "127.0.0.1:53",
-			TunnelUpstreams: tunnelUpstreams,
-			BypassUpstreams: bypassUpstreams,
-			Rules:           rules.DNSDomainRules(),
-			Routes:          dynamicRoutes,
-		}); err != nil {
-			return err
-		}
-		cleanup.Add("stop domain bypass DNS runtime", runtime.Close)
-		dnsServers = []string{"127.0.0.1"}
-	}
 
 	if !opts.NoDNS {
 		logTunnelProgress(opts, "Applying DNS settings...")
@@ -286,6 +310,28 @@ func RunWithDeps(ctx context.Context, cfg *config.AWGConfig, opts Options, deps 
 
 	logTunnelProgress(opts, "Tunnel is up. Press Ctrl+C to stop.")
 	return deps.Wait(stopCtx)
+}
+
+func startDomainRuntime(ctx context.Context, runtime dnsruntime.DomainBypassRuntime, prepareHost func(context.Context, string, *CleanupStack) error, cleanup *CleanupStack, config dnsruntime.DomainBypassConfig) (string, error) {
+	var addrInUseErrs []error
+	for _, host := range domainDNSListenHosts {
+		if prepareHost != nil && host != "127.0.0.1" {
+			if err := prepareHost(ctx, host, cleanup); err != nil {
+				return "", err
+			}
+		}
+		attempt := config
+		attempt.ListenAddr = net.JoinHostPort(host, "53")
+		if err := runtime.Start(ctx, attempt); err != nil {
+			if errors.Is(err, syscall.EADDRINUSE) {
+				addrInUseErrs = append(addrInUseErrs, err)
+				continue
+			}
+			return "", err
+		}
+		return host, nil
+	}
+	return "", errors.Join(addrInUseErrs...)
 }
 
 type staticAwareDynamicBypassRoutes struct {

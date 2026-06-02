@@ -54,6 +54,7 @@ func ParseCLI(args []string) (Options, error) {
 	fs.StringVar(&opts.AppTarget, "a", "", "macOS application name or path to proxy")
 	fs.BoolVar(&opts.Tunnel.DryRun, "dry-run", false, "Print tunnel changes without applying them")
 	fs.StringVar(&opts.Tunnel.RulesPath, "rules", "", "Path to tunnel bypass rules file")
+	fs.StringVar(&opts.Tunnel.StopFile, "stop-file", "", "Path to tunnel stop sentinel file")
 	fs.BoolVar(&opts.Tunnel.NoDNS, "no-dns", false, "Do not change system DNS")
 	fs.BoolVar(&opts.Tunnel.Verbose, "verbose", false, "Enable verbose tunnel logging")
 

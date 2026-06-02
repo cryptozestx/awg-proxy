@@ -6,10 +6,12 @@ import (
 	"awg-proxy/internal/routing"
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -108,14 +110,16 @@ func (m *fakeDNSManager) Apply(ctx context.Context, servers []string, cleanup dn
 }
 
 type fakeDomainRuntime struct {
-	calls   *[]string
-	config  dnsruntime.DomainBypassConfig
-	onStart func(context.Context, dnsruntime.DomainBypassConfig) error
+	calls        *[]string
+	config       dnsruntime.DomainBypassConfig
+	startConfigs []dnsruntime.DomainBypassConfig
+	onStart      func(context.Context, dnsruntime.DomainBypassConfig) error
 }
 
 func (r *fakeDomainRuntime) Start(ctx context.Context, config dnsruntime.DomainBypassConfig) error {
 	*r.calls = append(*r.calls, "domain-runtime-start")
 	r.config = config
+	r.startConfigs = append(r.startConfigs, config)
 	if r.onStart != nil {
 		if err := r.onStart(ctx, config); err != nil {
 			return err
@@ -160,6 +164,9 @@ func fakeDeps(dev *fakeDevice, routes *fakeRouteManager, dns *fakeDNSManager) De
 		},
 		SystemDNS: func(context.Context) ([]string, error) {
 			return nil, nil
+		},
+		DomainDNSListenHostPreparer: func(ctx context.Context, _ string, _ *CleanupStack) error {
+			return ctx.Err()
 		},
 		Wait: func(context.Context) error {
 			return nil
@@ -237,6 +244,43 @@ func TestRunRejectsDomainRulesWithNoDNSBeforeDeviceSetup(t *testing.T) {
 	}
 }
 
+func TestRunStartsDomainRuntimeBeforeDeviceSetup(t *testing.T) {
+	dev := &fakeDevice{name: "utun99"}
+	factory := &fakeDeviceFactory{dev: dev}
+	routes := &fakeRouteManager{}
+	dns := &fakeDNSManager{}
+	deps := fakeDeps(dev, routes, dns)
+	deps.DeviceFactory = factory
+	var calls []string
+	startErr := errors.New("dns port busy")
+	deps.DomainRuntimeFactory = func() dnsruntime.DomainBypassRuntime {
+		return &fakeDomainRuntime{
+			calls: &calls,
+			onStart: func(context.Context, dnsruntime.DomainBypassConfig) error {
+				return startErr
+			},
+		}
+	}
+	deps.DynamicRoutesFactory = func(routing.DefaultRoute) routing.DynamicBypassRoutes {
+		return &fakeDynamicRoutes{calls: &calls}
+	}
+	path := writeTempRules(t, `exclude_domain = *.delimobil.*`)
+
+	err := RunWithDeps(context.Background(), validTunnelConfig(), Options{RulesPath: path}, deps)
+	if !errors.Is(err, startErr) {
+		t.Fatalf("RunWithDeps error = %v, want %v", err, startErr)
+	}
+	if factory.called {
+		t.Fatalf("device factory was called before domain runtime startup failed")
+	}
+	if len(routes.calls) != 0 {
+		t.Fatalf("route calls = %#v, want none", routes.calls)
+	}
+	if !slices.Contains(calls, "domain-runtime-start") {
+		t.Fatalf("calls = %#v, want domain runtime start", calls)
+	}
+}
+
 func TestRunStartsDomainRuntimeBeforeApplyingDNS(t *testing.T) {
 	dev := &fakeDevice{name: "utun99"}
 	routes := &fakeRouteManager{}
@@ -287,6 +331,98 @@ func TestRunStartsDomainRuntimeBeforeApplyingDNS(t *testing.T) {
 	}
 	if wrappedRoutes.DynamicBypassRoutes != dynamicRoutes {
 		t.Fatalf("wrapped Routes = %#v, want injected dynamic routes", wrappedRoutes.DynamicBypassRoutes)
+	}
+}
+
+func TestRunDomainRuntimeFallsBackWhenLocalhost53IsBusy(t *testing.T) {
+	dev := &fakeDevice{name: "utun99"}
+	routes := &fakeRouteManager{}
+	dns := &fakeDNSManager{}
+	deps := fakeDeps(dev, routes, dns)
+	var calls []string
+	runtime := &fakeDomainRuntime{
+		calls: &calls,
+		onStart: func(_ context.Context, config dnsruntime.DomainBypassConfig) error {
+			if config.ListenAddr == "127.0.0.1:53" {
+				return fmt.Errorf("listen domain bypass DNS on %s: %w", config.ListenAddr, syscall.EADDRINUSE)
+			}
+			return nil
+		},
+	}
+	deps.DomainRuntimeFactory = func() dnsruntime.DomainBypassRuntime {
+		return runtime
+	}
+	deps.DynamicRoutesFactory = func(routing.DefaultRoute) routing.DynamicBypassRoutes {
+		return &fakeDynamicRoutes{calls: &calls}
+	}
+	path := writeTempRules(t, `exclude_domain = *.delimobil.*`)
+
+	err := RunWithDeps(context.Background(), validTunnelConfig(), Options{RulesPath: path}, deps)
+	if err != nil {
+		t.Fatalf("RunWithDeps returned error: %v", err)
+	}
+	wantStarts := []string{"127.0.0.1:53", "127.0.0.2:53"}
+	gotStarts := make([]string, 0, len(runtime.startConfigs))
+	for _, config := range runtime.startConfigs {
+		gotStarts = append(gotStarts, config.ListenAddr)
+	}
+	if !reflect.DeepEqual(gotStarts, wantStarts) {
+		t.Fatalf("domain runtime starts = %v, want %v", gotStarts, wantStarts)
+	}
+	if !reflect.DeepEqual(dns.servers, []string{"127.0.0.2"}) {
+		t.Fatalf("DNS servers = %v, want [127.0.0.2]", dns.servers)
+	}
+}
+
+func TestRunPreparesFallbackDomainDNSHostBeforeBinding(t *testing.T) {
+	dev := &fakeDevice{name: "utun99"}
+	routes := &fakeRouteManager{}
+	dns := &fakeDNSManager{}
+	deps := fakeDeps(dev, routes, dns)
+	var calls []string
+	var prepared []string
+	runtime := &fakeDomainRuntime{
+		calls: &calls,
+		onStart: func(_ context.Context, config dnsruntime.DomainBypassConfig) error {
+			switch config.ListenAddr {
+			case "127.0.0.1:53":
+				return fmt.Errorf("listen domain bypass DNS on %s: %w", config.ListenAddr, syscall.EADDRINUSE)
+			case "127.0.0.2:53":
+				if !slices.Contains(prepared, "127.0.0.2") {
+					return fmt.Errorf("listen domain bypass DNS on %s: %w", config.ListenAddr, syscall.EADDRNOTAVAIL)
+				}
+			}
+			return nil
+		},
+	}
+	deps.DomainRuntimeFactory = func() dnsruntime.DomainBypassRuntime {
+		return runtime
+	}
+	deps.DomainDNSListenHostPreparer = func(ctx context.Context, host string, cleanup *CleanupStack) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		prepared = append(prepared, host)
+		cleanup.Add("unprepare "+host, func() error {
+			calls = append(calls, "unprepare:"+host)
+			return nil
+		})
+		return nil
+	}
+	deps.DynamicRoutesFactory = func(routing.DefaultRoute) routing.DynamicBypassRoutes {
+		return &fakeDynamicRoutes{calls: &calls}
+	}
+	path := writeTempRules(t, `exclude_domain = *.delimobil.*`)
+
+	err := RunWithDeps(context.Background(), validTunnelConfig(), Options{RulesPath: path}, deps)
+	if err != nil {
+		t.Fatalf("RunWithDeps returned error: %v", err)
+	}
+	if !reflect.DeepEqual(prepared, []string{"127.0.0.2"}) {
+		t.Fatalf("prepared hosts = %v, want [127.0.0.2]", prepared)
+	}
+	if !slices.Contains(calls, "unprepare:127.0.0.2") {
+		t.Fatalf("calls = %#v, want fallback host cleanup", calls)
 	}
 }
 

@@ -43,7 +43,13 @@ func (a *App) GetState() (State, error) {
 	if ms.ConfigPath != "" {
 		name = baseName(ms.ConfigPath)
 	}
-	return State{ConfigPath: ms.ConfigPath, ConfigName: name, RulesCount: count}, nil
+	return State{
+		ConfigPath:   ms.ConfigPath,
+		ConfigName:   name,
+		RulesCount:   count,
+		Running:      ms.Running,
+		RunningSince: ms.RunningSince,
+	}, nil
 }
 
 func (a *App) ImportConfig(src string) error {

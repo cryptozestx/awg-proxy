@@ -155,8 +155,9 @@ Mach-O исполняемый файл — тот же бинарь `awg-proxy` 
 Без вспомогательных процессов и без второго бинарника.
 
 ```bash
-wails build -platform darwin/universal -clean -project gui
-open gui/build/bin/awg-proxy-gui.app
+cd gui
+wails build -platform darwin/universal -clean
+open build/bin/awg-proxy-gui.app
 ```
 
 GUI работает в пользовательском контексте. Сам туннель запускается через

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"awg-proxy/internal/config"
@@ -82,12 +83,14 @@ type ManagerBackend interface {
 
 // Manager is the public façade used by the Wails App.
 type Manager struct {
-	state     *StateStore
-	rules     *RulesStore
-	worker    Worker
-	events    Events
-	stateDir  string
-	rulesPath string
+	state        *StateStore
+	rules        *RulesStore
+	worker       Worker
+	events       Events
+	stateDir     string
+	rulesPath    string
+	mu           sync.Mutex
+	runningSince *string
 }
 
 // ImportConfig validates the .conf, copies it into the state dir, and
@@ -121,6 +124,13 @@ func (m *Manager) GetState() (State, int, error) {
 	rules, err := m.rules.List()
 	if err != nil {
 		return State{}, 0, err
+	}
+	if m.worker.Running() {
+		m.mu.Lock()
+		runningSince := m.runningSince
+		m.mu.Unlock()
+		state.Running = true
+		state.RunningSince = runningSince
 	}
 	return state, len(rules), nil
 }
@@ -173,9 +183,13 @@ func (m *Manager) StartProxy(ctx context.Context) error {
 	if err := m.worker.Start(state.ConfigPath, m.rulesPath); err != nil {
 		return err
 	}
+	since := time.Now().UTC().Format(time.RFC3339)
+	m.mu.Lock()
+	m.runningSince = &since
+	m.mu.Unlock()
 	m.events("proxyStateChanged", map[string]any{
 		"running": true,
-		"since":   time.Now().UTC().Format(time.RFC3339),
+		"since":   since,
 	})
 	return nil
 }
@@ -188,6 +202,9 @@ func (m *Manager) StopProxy(ctx context.Context) error {
 	if err := m.worker.Stop(); err != nil {
 		return err
 	}
+	m.mu.Lock()
+	m.runningSince = nil
+	m.mu.Unlock()
 	m.events("proxyStateChanged", map[string]any{"running": false})
 	return nil
 }

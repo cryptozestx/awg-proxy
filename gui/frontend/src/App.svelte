@@ -32,6 +32,7 @@
       if (!file) return;
       await ImportConfig(file);
       await refresh();
+      flash(`Конфигурация импортирована: ${state.configName || file.split(/[\\/]/).pop()}`);
     } catch (e) {
       flash(String(e), 'error');
     }
@@ -53,12 +54,14 @@
     try {
       if (state.running) {
         await StopProxy();
+        await refresh();
       } else {
         if (!state.configPath) {
           flash('Импортируйте конфигурацию', 'error');
           return;
         }
         await StartProxy();
+        await refresh();
       }
     } catch (e) {
       flash(String(e), 'error');

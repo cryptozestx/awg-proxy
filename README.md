@@ -155,8 +155,9 @@ executable — the same `awg-proxy` binary with the new subcommand. No
 helper processes, no second binary.
 
 ```bash
-wails build -platform darwin/universal -clean -project gui
-open gui/build/bin/awg-proxy-gui.app
+cd gui
+wails build -platform darwin/universal -clean
+open build/bin/awg-proxy-gui.app
 ```
 
 The GUI runs in the user context. The actual tunnel is launched through

@@ -15,6 +15,8 @@ type recordingElevation struct {
 	calls    []string
 	failNext error
 	pidFile  string
+	logFile  string
+	logText  string
 }
 
 func (r *recordingElevation) RunElevated(_ context.Context, shellCmd, _ string) error {
@@ -29,6 +31,9 @@ func (r *recordingElevation) RunElevated(_ context.Context, shellCmd, _ string) 
 	// run a real shell, so the stub writes a fake PID.
 	if r.pidFile != "" {
 		_ = os.WriteFile(r.pidFile, []byte("99999\n"), 0o600)
+	}
+	if r.logFile != "" {
+		_ = os.WriteFile(r.logFile, []byte(r.logText), 0o600)
 	}
 	return nil
 }
@@ -75,17 +80,22 @@ func TestWorkerManagerStartComposesDetachedShellCommand(t *testing.T) {
 		"--stop-file",
 		filepath.Join(dir, "stop"),
 		"echo $!",
-		"disown",
 		"exit 0",
 	} {
 		if !contains(cmd, want) {
 			t.Fatalf("shell command missing %q: %s", want, cmd)
 		}
 	}
-	// CRITICAL: the command must NOT contain `wait $!`. The `wait` would
-	// keep the embedded shell (and osascript) blocked until the worker exits,
-	// which is exactly what we must avoid so Start returns while the worker
-	// is still running.
+	// CRITICAL: the command must NOT contain `nohup`, `disown`, or `wait $!`.
+	// `nohup` fails under osascript with "can't detach from console", `disown`
+	// is not available in the non-interactive shell, and `wait` would keep
+	// osascript blocked until the worker exits.
+	if contains(cmd, "nohup") {
+		t.Fatalf("shell command must not contain `nohup`: %s", cmd)
+	}
+	if contains(cmd, "disown") {
+		t.Fatalf("shell command must not contain `disown`: %s", cmd)
+	}
 	if contains(cmd, "wait $!") {
 		t.Fatalf("shell command must not contain `wait $!`: %s", cmd)
 	}
@@ -156,6 +166,85 @@ func TestWorkerManagerStartRejectsSecondStart(t *testing.T) {
 	}
 	if err := wm.Start(conf, filepath.Join(dir, "rules.conf")); err == nil {
 		t.Fatalf("second Start succeeded, want error")
+	}
+}
+
+func TestWorkerManagerStartReportsStartupLogWhenWorkerDies(t *testing.T) {
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "current.conf")
+	rules := filepath.Join(dir, "rules.conf")
+	logFile := filepath.Join(dir, "worker.log")
+	validAWGConf(t, conf)
+	if err := os.WriteFile(rules, []byte(""), 0o600); err != nil {
+		t.Fatalf("WriteFile rules: %v", err)
+	}
+	if err := os.WriteFile(logFile, []byte("configuration parse error: bad endpoint\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile log: %v", err)
+	}
+
+	wm := NewWorkerManager(WorkerManagerConfig{
+		SelfPath:     "/usr/bin/awg-proxy",
+		Elevate:      &recordingElevation{pidFile: filepath.Join(dir, "worker.pid"), logFile: logFile, logText: "configuration parse error: bad endpoint\n"},
+		PIDFile:      filepath.Join(dir, "worker.pid"),
+		StopFile:     filepath.Join(dir, "stop"),
+		LogFile:      logFile,
+		StateDir:     dir,
+		PollInterval: 50 * time.Millisecond,
+		PIDAlive:     func(int) bool { return false },
+	})
+
+	err := wm.Start(conf, rules)
+	if err == nil {
+		t.Fatalf("Start succeeded, want error")
+	}
+	if !contains(err.Error(), "worker exited during startup") || !contains(err.Error(), "bad endpoint") {
+		t.Fatalf("Start error = %q, want startup log excerpt", err)
+	}
+}
+
+func TestWorkerManagerStartClearsStalePIDAndLogBeforeLaunch(t *testing.T) {
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "current.conf")
+	rules := filepath.Join(dir, "rules.conf")
+	pidFile := filepath.Join(dir, "worker.pid")
+	logFile := filepath.Join(dir, "worker.log")
+	validAWGConf(t, conf)
+	if err := os.WriteFile(rules, []byte(""), 0o600); err != nil {
+		t.Fatalf("WriteFile rules: %v", err)
+	}
+	if err := os.WriteFile(pidFile, []byte("12345\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile stale pid: %v", err)
+	}
+	if err := os.WriteFile(logFile, []byte("nohup: can't detach from console\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile stale log: %v", err)
+	}
+
+	wm := NewWorkerManager(WorkerManagerConfig{
+		SelfPath:     "/usr/bin/awg-proxy",
+		Elevate:      &recordingElevation{},
+		PIDFile:      pidFile,
+		StopFile:     filepath.Join(dir, "stop"),
+		LogFile:      logFile,
+		StateDir:     dir,
+		PollInterval: 50 * time.Millisecond,
+		PIDAlive:     func(int) bool { return false },
+	})
+
+	err := wm.Start(conf, rules)
+	if err == nil {
+		t.Fatalf("Start succeeded, want error")
+	}
+	if contains(err.Error(), "nohup") {
+		t.Fatalf("Start error reused stale log: %q", err)
+	}
+	if !contains(err.Error(), "worker did not write pid") {
+		t.Fatalf("Start error = %q, want missing fresh pid error", err)
+	}
+	if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
+		t.Fatalf("stale pid file still exists: %v", err)
+	}
+	if _, err := os.Stat(logFile); !os.IsNotExist(err) {
+		t.Fatalf("stale log file still exists: %v", err)
 	}
 }
 

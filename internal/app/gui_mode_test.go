@@ -84,8 +84,9 @@ func (f *fakeManager) Logs(n int) (string, error) {
 
 func TestAppGetStateReturnsWailsShape(t *testing.T) {
 	confPath := filepath.Join(t.TempDir(), "x.conf")
+	since := "2026-06-02T12:00:00Z"
 	mgr := &fakeManager{
-		importState: guictl.State{ConfigPath: confPath},
+		importState: guictl.State{ConfigPath: confPath, Running: true, RunningSince: &since},
 		importCount: 3,
 	}
 	a := NewApp(mgr)
@@ -101,6 +102,12 @@ func TestAppGetStateReturnsWailsShape(t *testing.T) {
 	}
 	if st.RulesCount != 3 {
 		t.Fatalf("RulesCount = %d, want 3", st.RulesCount)
+	}
+	if !st.Running {
+		t.Fatalf("Running = false, want true")
+	}
+	if st.RunningSince == nil || *st.RunningSince != since {
+		t.Fatalf("RunningSince = %v, want %s", st.RunningSince, since)
 	}
 }
 
