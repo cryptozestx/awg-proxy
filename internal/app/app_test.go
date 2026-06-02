@@ -39,3 +39,37 @@ func TestRunReturnsUsageErrorForMissingConfig(t *testing.T) {
 		t.Fatalf("BlankLineBeforeUsage = true, want false")
 	}
 }
+
+type stubGUILauncher struct {
+	called bool
+	opts   Options
+	err    error
+}
+
+func (s *stubGUILauncher) LaunchGUI(opts Options) error {
+	s.called = true
+	s.opts = opts
+	return s.err
+}
+
+func TestRunDispatchesGUIWithoutConfigParse(t *testing.T) {
+	launcher := &stubGUILauncher{}
+	err := Runtime{GUILauncher: launcher}.Run([]string{"awg-proxy", "gui"})
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !launcher.called {
+		t.Fatalf("GUILauncher.LaunchGUI was not called")
+	}
+	if launcher.opts.Command != "gui" {
+		t.Fatalf("opts.Command = %q, want gui", launcher.opts.Command)
+	}
+}
+
+func TestRunReturnsLauncherError(t *testing.T) {
+	launcher := &stubGUILauncher{err: errors.New("boom")}
+	err := Runtime{GUILauncher: launcher}.Run([]string{"awg-proxy", "gui"})
+	if err == nil || err.Error() != "boom" {
+		t.Fatalf("Run error = %v, want boom", err)
+	}
+}

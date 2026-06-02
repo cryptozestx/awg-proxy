@@ -20,9 +20,14 @@ func (e UsageError) Unwrap() error {
 	return e.Err
 }
 
+type GUILauncher interface {
+	LaunchGUI(opts Options) error
+}
+
 type Runtime struct {
-	Stdout io.Writer
-	Stderr io.Writer
+	Stdout     io.Writer
+	Stderr     io.Writer
+	GUILauncher GUILauncher
 }
 
 func Run(args []string) error {
@@ -35,6 +40,10 @@ func (r Runtime) Run(args []string) error {
 	opts, err := ParseCLI(args)
 	if err != nil {
 		return UsageError{Err: err, BlankLineBeforeUsage: true}
+	}
+
+	if opts.Command == "gui" {
+		return r.runGUIMode(opts)
 	}
 
 	if opts.ConfigPath == "" {
@@ -53,6 +62,13 @@ func (r Runtime) Run(args []string) error {
 	}
 
 	return r.runProxyMode(cfg, opts)
+}
+
+func (r Runtime) runGUIMode(opts Options) error {
+	if r.GUILauncher == nil {
+		return fmt.Errorf("gui mode requires a GUI launcher (binary was not built with the gui tag)")
+	}
+	return r.GUILauncher.LaunchGUI(opts)
 }
 
 func (r Runtime) stdout() io.Writer {
