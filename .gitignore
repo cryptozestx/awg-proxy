@@ -32,6 +32,9 @@ Icon?
 /dist/
 /build/
 
+# Node
+node_modules/
+
 # Test coverage
 coverage.html
 coverage.out

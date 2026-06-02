@@ -1,0 +1,11 @@
+export const GetState = async () => ({ configPath: '', configName: '', rulesCount: 0, running: false, runningSince: null });
+export const ImportConfig = async () => {};
+export const GetRules = async () => [];
+export const AddRule = async () => {};
+export const RemoveRule = async () => {};
+export const PickConfigFile = async () => '';
+export const PickRulesFile = async () => '';
+export const ImportRules = async () => ({ added: 0, skipped: 0, errors: [] });
+export const StartProxy = async () => {};
+export const StopProxy = async () => {};
+export const GetLogs = async () => '';
