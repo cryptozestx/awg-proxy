@@ -28,9 +28,9 @@ Icon?
 *.swo
 *~
 
-# Build output directories
-dist/
-build/
+# Build output directories (top-level only)
+/dist/
+/build/
 
 # Test coverage
 coverage.html

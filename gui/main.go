@@ -1,0 +1,51 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+
+	"awg-proxy/internal/app"
+
+	"github.com/wailsapp/wails/v2"
+	"github.com/wailsapp/wails/v2/pkg/options"
+	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/mac"
+	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+func main() {
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "awg-proxy gui: locate executable: %v\n", err)
+		os.Exit(1)
+	}
+	mgr, err := newManager(self)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "awg-proxy gui: %v\n", err)
+		os.Exit(1)
+	}
+	a := app.NewApp(mgr)
+	err = wails.Run(&options.App{
+		Title:            "AWG Proxy",
+		Width:            560,
+		Height:           640,
+		MinWidth:         560,
+		MinHeight:        640,
+		BackgroundColour: &options.RGBA{R: 24, G: 24, B: 27, A: 1},
+		AssetServer:      &assetserver.Options{Assets: assetBundle},
+		OnShutdown: func(ctx context.Context) {
+			_ = mgr.StopProxy(ctx)
+			wailsruntime.LogInfo(ctx, "awg-proxy GUI stopped")
+		},
+		Mac: &mac.Options{
+			TitleBar:   mac.TitleBarHiddenInset(),
+			Appearance: mac.NSAppearanceNameDarkAqua,
+		},
+		Bind: []interface{}{a},
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "awg-proxy gui: wails: %v\n", err)
+		os.Exit(1)
+	}
+}
