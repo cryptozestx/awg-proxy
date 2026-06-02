@@ -66,6 +66,20 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 	return mgr, nil
 }
 
+// ManagerBackend is the interface the Wails App depends on. It is
+// implemented by *Manager and by test fakes.
+type ManagerBackend interface {
+	ImportConfig(src string) error
+	GetState() (State, int, error)
+	GetRules() ([]Rule, error)
+	AddRule(r Rule) error
+	RemoveRule(id string) error
+	ImportRules(src string) (ImportResult, error)
+	StartProxy(ctx context.Context) error
+	StopProxy(ctx context.Context) error
+	Logs(n int) (string, error)
+}
+
 // Manager is the public façade used by the Wails App.
 type Manager struct {
 	state     *StateStore

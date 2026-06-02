@@ -1,0 +1,141 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"awg-proxy/internal/guictl"
+)
+
+type fakeManager struct {
+	mu          sync.Mutex
+	imported    []string
+	addCalled   int
+	removeArg   string
+	started     int
+	stopped     int
+	logsCalls   int
+	startErr    error
+	importState guictl.State
+	importCount int
+	rules       []guictl.Rule
+}
+
+func (f *fakeManager) ImportConfig(src string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.imported = append(f.imported, src)
+	return nil
+}
+
+func (f *fakeManager) GetState() (guictl.State, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.importState, f.importCount, nil
+}
+
+func (f *fakeManager) GetRules() ([]guictl.Rule, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.rules, nil
+}
+
+func (f *fakeManager) AddRule(r guictl.Rule) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.addCalled++
+	return nil
+}
+
+func (f *fakeManager) RemoveRule(id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removeArg = id
+	return nil
+}
+
+func (f *fakeManager) ImportRules(src string) (guictl.ImportResult, error) {
+	return guictl.ImportResult{Added: 1}, nil
+}
+
+func (f *fakeManager) StartProxy(ctx context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.started++
+	return f.startErr
+}
+
+func (f *fakeManager) StopProxy(ctx context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stopped++
+	return nil
+}
+
+func (f *fakeManager) Logs(n int) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.logsCalls++
+	return "log", nil
+}
+
+func TestAppGetStateReturnsWailsShape(t *testing.T) {
+	confPath := filepath.Join(t.TempDir(), "x.conf")
+	mgr := &fakeManager{
+		importState: guictl.State{ConfigPath: confPath},
+		importCount: 3,
+	}
+	a := NewApp(mgr)
+	st, err := a.GetState()
+	if err != nil {
+		t.Fatalf("GetState: %v", err)
+	}
+	if st.ConfigPath != confPath {
+		t.Fatalf("ConfigPath = %q, want %q", st.ConfigPath, confPath)
+	}
+	if st.ConfigName != "x.conf" {
+		t.Fatalf("ConfigName = %q, want x.conf", st.ConfigName)
+	}
+	if st.RulesCount != 3 {
+		t.Fatalf("RulesCount = %d, want 3", st.RulesCount)
+	}
+}
+
+func TestAppStartProxyForwardsError(t *testing.T) {
+	mgr := &fakeManager{startErr: errors.New("boom")}
+	a := NewApp(mgr)
+	if err := a.StartProxy(); err == nil {
+		t.Fatalf("StartProxy succeeded, want error")
+	}
+}
+
+func TestAppStopProxyForwardsSuccess(t *testing.T) {
+	mgr := &fakeManager{}
+	a := NewApp(mgr)
+	if err := a.StopProxy(); err != nil {
+		t.Fatalf("StopProxy: %v", err)
+	}
+	if mgr.stopped != 1 {
+		t.Fatalf("stopped = %d, want 1", mgr.stopped)
+	}
+}
+
+func TestAppAddAndRemoveRuleForwardToManager(t *testing.T) {
+	mgr := &fakeManager{}
+	a := NewApp(mgr)
+	if err := a.AddRule(guictl.Rule{Type: "ip", Value: "10.0.0.1"}); err != nil {
+		t.Fatalf("AddRule: %v", err)
+	}
+	if err := a.RemoveRule("ip:10.0.0.1"); err != nil {
+		t.Fatalf("RemoveRule: %v", err)
+	}
+	if mgr.addCalled != 1 {
+		t.Fatalf("addCalled = %d, want 1", mgr.addCalled)
+	}
+	if mgr.removeArg != "ip:10.0.0.1" {
+		t.Fatalf("removeArg = %q", mgr.removeArg)
+	}
+}
