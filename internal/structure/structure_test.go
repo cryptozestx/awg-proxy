@@ -111,7 +111,7 @@ func TestInternalPlatformHasNoHighLevelImports(t *testing.T) {
 
 func TestLowerLevelPackagesDoNotImportApp(t *testing.T) {
 	root := repoRoot(t)
-	packages := []string{"awgnet", "config", "dns", "platform", "proxy", "routing", "tunnel"}
+	packages := []string{"awgnet", "config", "dns", "guictl", "platform", "proxy", "routing", "tunnel"}
 	for _, name := range packages {
 		imports, exists := packageImports(t, root, name)
 		if !exists {
@@ -120,6 +120,22 @@ func TestLowerLevelPackagesDoNotImportApp(t *testing.T) {
 		for _, imp := range imports {
 			if importsPackage(imp, "awg-proxy/internal/app") {
 				t.Fatalf("internal/%s imports internal/app", name)
+			}
+		}
+	}
+}
+
+func TestLowerLevelPackagesDoNotImportWails(t *testing.T) {
+	root := repoRoot(t)
+	packages := []string{"awgnet", "config", "dns", "guictl", "platform", "proxy", "routing", "structure", "tunnel"}
+	for _, name := range packages {
+		imports, exists := packageImports(t, root, name)
+		if !exists {
+			continue
+		}
+		for _, imp := range imports {
+			if importsPackage(imp, "github.com/wailsapp/wails") {
+				t.Fatalf("internal/%s imports wails", name)
 			}
 		}
 	}
