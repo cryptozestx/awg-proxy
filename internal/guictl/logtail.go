@@ -133,3 +133,56 @@ func (t *tailer) readNew(file *os.File) {
 		}
 	}
 }
+
+// LogTail is a synchronous read-only view of the worker log. It is
+// independent of the live ring buffer used during a running session.
+type LogTail struct {
+	path   string
+	maxLen int
+}
+
+// NewLogTail reads up to maxLen lines from path. The default max is 100.
+func NewLogTail(path string, maxLen int) *LogTail {
+	if maxLen <= 0 {
+		maxLen = 100
+	}
+	return &LogTail{path: path, maxLen: maxLen}
+}
+
+// Snapshot returns the most recent maxLen lines as a single string with
+// trailing newlines between entries. Missing file returns an empty string.
+func (t *LogTail) Snapshot() (string, error) {
+	data, err := os.ReadFile(t.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	lines := splitLines(string(data))
+	if len(lines) > t.maxLen {
+		lines = lines[len(lines)-t.maxLen:]
+	}
+	out := ""
+	for _, line := range lines {
+		out += line + "\n"
+	}
+	return out, nil
+}
+
+func splitLines(s string) []string {
+	var lines []string
+	current := ""
+	for _, r := range s {
+		if r == '\n' {
+			lines = append(lines, current)
+			current = ""
+			continue
+		}
+		current += string(r)
+	}
+	if current != "" {
+		lines = append(lines, current)
+	}
+	return lines
+}
