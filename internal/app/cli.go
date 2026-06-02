@@ -29,7 +29,7 @@ func ParseCLI(args []string) (Options, error) {
 
 	argsStart := 1
 	switch args[1] {
-	case "shell", "run", "server", "app", "tunnel":
+	case "shell", "run", "server", "app", "tunnel", "gui":
 		opts.Command = args[1]
 		argsStart = 2
 	default:
@@ -79,6 +79,16 @@ func ParseCLI(args []string) (Options, error) {
 
 	if opts.Command == "run" && len(opts.CommandArgs) == 0 {
 		return opts, fmt.Errorf("command 'run' requires '--' followed by the CLI command to run")
+	}
+
+	if opts.Command == "gui" {
+		if opts.ConfigPath != "" {
+			return opts, fmt.Errorf("'gui' does not accept --config; use the in-app import button")
+		}
+		if len(fs.Args()) > 0 {
+			return opts, fmt.Errorf("'gui' takes no positional arguments, got %v", fs.Args())
+		}
+		return opts, nil
 	}
 
 	if opts.Command == "app" {

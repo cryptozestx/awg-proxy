@@ -72,6 +72,33 @@ func TestParseCLIRejectsUnknownCommand(t *testing.T) {
 	}
 }
 
+func TestParseCLIRecognizesGUI(t *testing.T) {
+	opts, err := ParseCLI([]string{"awg-proxy", "gui"})
+	if err != nil {
+		t.Fatalf("ParseCLI returned error: %v", err)
+	}
+	if opts.Command != "gui" {
+		t.Fatalf("Command = %q, want gui", opts.Command)
+	}
+	if opts.ConfigPath != "" {
+		t.Fatalf("ConfigPath = %q, want empty (gui has no required config)", opts.ConfigPath)
+	}
+}
+
+func TestParseCLIGUIRejectsConfigFlag(t *testing.T) {
+	_, err := ParseCLI([]string{"awg-proxy", "gui", "-c", "amnezia.conf"})
+	if err == nil {
+		t.Fatalf("ParseCLI succeeded, want error for -c with gui")
+	}
+}
+
+func TestParseCLIGUIRejectsPositionalArgs(t *testing.T) {
+	_, err := ParseCLI([]string{"awg-proxy", "gui", "junk"})
+	if err == nil {
+		t.Fatalf("ParseCLI succeeded, want error for positional arg with gui")
+	}
+}
+
 func TestParseCLIResolvesDefaultConfigForTunnel(t *testing.T) {
 	wd, err := os.Getwd()
 	if err != nil {
