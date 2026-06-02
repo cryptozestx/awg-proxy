@@ -2,8 +2,9 @@
   import { onMount } from 'svelte';
   import {
     GetState, ImportConfig, GetRules, AddRule, RemoveRule,
-    PickConfigFile, PickRulesFile, ImportRules, StartProxy, StopProxy
-  } from '../wailsjs/go/main/App.js';
+    ImportRules, StartProxy, StopProxy
+  } from '../wailsjs/go/app/App.js';
+  import { PickConfigFile, PickRulesFile } from '../wailsjs/go/main/Picker.js';
   import { EventsOn } from '../wailsjs/runtime/runtime.js';
   import StatusIndicator from './lib/StatusIndicator.svelte';
   import PowerButton from './lib/PowerButton.svelte';

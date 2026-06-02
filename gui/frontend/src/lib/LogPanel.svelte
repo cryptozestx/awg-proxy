@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { GetLogs } from '../../wailsjs/go/main/App.js';
+  import { GetLogs } from '../../wailsjs/go/app/App.js';
 
   export let lines = [];
 

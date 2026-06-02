@@ -26,6 +26,7 @@ func main() {
 		os.Exit(1)
 	}
 	a := app.NewApp(mgr)
+	picker := newPicker()
 	err = wails.Run(&options.App{
 		Title:            "AWG Proxy",
 		Width:            560,
@@ -34,6 +35,9 @@ func main() {
 		MinHeight:        640,
 		BackgroundColour: &options.RGBA{R: 24, G: 24, B: 27, A: 1},
 		AssetServer:      &assetserver.Options{Assets: assetBundle},
+		OnStartup: func(ctx context.Context) {
+			picker.attach(ctx)
+		},
 		OnShutdown: func(ctx context.Context) {
 			_ = mgr.StopProxy(ctx)
 			wailsruntime.LogInfo(ctx, "awg-proxy GUI stopped")
@@ -42,7 +46,7 @@ func main() {
 			TitleBar:   mac.TitleBarHiddenInset(),
 			Appearance: mac.NSAppearanceNameDarkAqua,
 		},
-		Bind: []interface{}{a},
+		Bind: []interface{}{a, picker},
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "awg-proxy gui: wails: %v\n", err)
