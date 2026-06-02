@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	dnsruntime "awg-proxy/internal/dns"
+	"awg-proxy/internal/tunnel"
 )
 
 // Rule is the user-facing representation of a bypass rule.
@@ -205,4 +206,59 @@ func (s *RulesStore) Remove(id string) error {
 		return nil
 	}
 	return s.write(out)
+}
+
+// ImportResult reports the outcome of a bulk import.
+type ImportResult struct {
+	Added   int      `json:"added"`
+	Skipped int      `json:"skipped"`
+	Errors  []string `json:"errors,omitempty"`
+}
+
+// ImportFile parses a rules file using tunnel.ParseRulesContent, merges
+// the rules with the existing set, dedups by (type,value), and writes the
+// result back. Per-line parse errors are reported in ImportResult.Errors
+// without aborting the import.
+func (s *RulesStore) ImportFile(src string) (added, skipped int, errs []string, err error) {
+	raw, readErr := os.ReadFile(src)
+	if readErr != nil {
+		return 0, 0, nil, fmt.Errorf("read import file: %w", readErr)
+	}
+	parsed, parseErrs := tunnel.ParseRulesContent(string(raw))
+	errs = append(errs, parseErrs...)
+
+	uniqueParsed := make([]tunnel.ParsedRule, 0, len(parsed))
+	parsedSeen := make(map[string]bool, len(parsed))
+	for _, p := range parsed {
+		id := ruleID(p.Type, p.Value)
+		if parsedSeen[id] {
+			continue
+		}
+		parsedSeen[id] = true
+		uniqueParsed = append(uniqueParsed, p)
+	}
+
+	existing, err := s.load()
+	if err != nil {
+		return 0, 0, errs, err
+	}
+	seen := make(map[string]bool, len(existing))
+	for _, r := range existing {
+		seen[r.ID] = true
+	}
+	merged := append([]Rule(nil), existing...)
+	for _, p := range uniqueParsed {
+		id := ruleID(p.Type, p.Value)
+		if seen[id] {
+			skipped++
+			continue
+		}
+		seen[id] = true
+		merged = append(merged, Rule{ID: id, Type: p.Type, Value: p.Value})
+		added++
+	}
+	if writeErr := s.write(merged); writeErr != nil {
+		return added, skipped, errs, writeErr
+	}
+	return added, skipped, errs, nil
 }

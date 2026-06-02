@@ -1,7 +1,9 @@
 package guictl
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -103,5 +105,51 @@ func TestRulesStorePersistsAcrossInstances(t *testing.T) {
 	}
 	if len(rules) != 1 || rules[0].Value != "10.0.0.1" {
 		t.Fatalf("rules = %+v", rules)
+	}
+}
+
+func TestRulesStoreImportFromFile(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "in.rules")
+	srcContent := strings.Join([]string{
+		"# imported file",
+		"exclude_ip = 10.0.0.1",
+		"exclude_ip = 10.0.0.1",
+		"exclude_cidr = 192.168.0.0/16",
+		"exclude_domain = *.example.*",
+		"exclude_ip = 999.0.0.1",
+		"not a rule",
+	}, "\n")
+	if err := os.WriteFile(src, []byte(srcContent), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	dst := NewRulesStore(filepath.Join(t.TempDir(), "rules.conf"))
+	if err := dst.Add(Rule{Type: "ip", Value: "10.0.0.1"}); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+
+	added, skipped, errs, err := dst.ImportFile(src)
+	if err != nil {
+		t.Fatalf("ImportFile returned error: %v", err)
+	}
+	if added != 2 {
+		t.Fatalf("added = %d, want 2", added)
+	}
+	if skipped != 1 {
+		t.Fatalf("skipped = %d, want 1", skipped)
+	}
+	if len(errs) != 2 {
+		t.Fatalf("errors = %v, want 2 entries", errs)
+	}
+	rules, _ := dst.List()
+	if len(rules) != 3 {
+		t.Fatalf("len(rules) = %d, want 3 (1 pre-existing + 2 new)", len(rules))
+	}
+}
+
+func TestRulesStoreImportFromFileMissing(t *testing.T) {
+	dst := NewRulesStore(filepath.Join(t.TempDir(), "rules.conf"))
+	_, _, _, err := dst.ImportFile(filepath.Join(t.TempDir(), "missing.rules"))
+	if err == nil {
+		t.Fatalf("ImportFile on missing file returned nil error")
 	}
 }
