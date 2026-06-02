@@ -139,3 +139,32 @@ func TestAppAddAndRemoveRuleForwardToManager(t *testing.T) {
 		t.Fatalf("removeArg = %q", mgr.removeArg)
 	}
 }
+
+type recordingLauncher struct {
+	opts Options
+	err  error
+}
+
+func (r *recordingLauncher) LaunchGUI(opts Options) error {
+	r.opts = opts
+	return r.err
+}
+
+func TestRunGUIModeLaunchesWailsApp(t *testing.T) {
+	rec := &recordingLauncher{}
+	r := Runtime{GUILauncher: rec}
+	if err := r.runGUIMode(Options{Command: "gui"}); err != nil {
+		t.Fatalf("runGUIMode: %v", err)
+	}
+	if rec.opts.Command != "gui" {
+		t.Fatalf("launcher received opts = %+v", rec.opts)
+	}
+}
+
+func TestRunGUIModeReturnsLauncherError(t *testing.T) {
+	rec := &recordingLauncher{err: errors.New("wails crashed")}
+	r := Runtime{GUILauncher: rec}
+	if err := r.runGUIMode(Options{Command: "gui"}); err == nil {
+		t.Fatalf("runGUIMode succeeded with crashing launcher, want error")
+	}
+}
