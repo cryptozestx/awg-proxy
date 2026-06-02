@@ -25,6 +25,11 @@ type Options struct {
 	DryRun     bool
 	NoDNS      bool
 	Verbose    bool
+	// StopFile, if non-empty, is a path the tunnel polls at 1-second
+	// intervals. When the file appears, the tunnel triggers its normal
+	// cleanup path and exits. Used by the GUI which cannot SIGINT a
+	// root-owned process. Has no effect when empty.
+	StopFile string
 }
 
 type Deps struct {
@@ -200,6 +205,12 @@ func RunWithDeps(ctx context.Context, cfg *config.AWGConfig, opts Options, deps 
 		}
 	}()
 
+	stopCtx, stopCancel := context.WithCancel(ctx)
+	defer stopCancel()
+	if opts.StopFile != "" {
+		go watchStopFile(stopCtx, opts.StopFile, stopCancel)
+	}
+
 	logTunnelProgress(opts, "Creating native TUN device %s...", defaultTunnelName())
 	dev, err := deps.DeviceFactory.Create(defaultTunnelName(), mtu, opts.Verbose)
 	if err != nil {
@@ -274,7 +285,7 @@ func RunWithDeps(ctx context.Context, cfg *config.AWGConfig, opts Options, deps 
 	}
 
 	logTunnelProgress(opts, "Tunnel is up. Press Ctrl+C to stop.")
-	return deps.Wait(ctx)
+	return deps.Wait(stopCtx)
 }
 
 type staticAwareDynamicBypassRoutes struct {
@@ -301,6 +312,26 @@ func waitForSignal(ctx context.Context) error {
 		return ctx.Err()
 	case <-signals:
 		return nil
+	}
+}
+
+// watchStopFile polls stopPath every second. When the file appears, it
+// cancels ctx so deps.Wait returns and the deferred cleanup stack runs.
+// The function does not delete the file; the GUI removes it after the
+// worker has exited.
+func watchStopFile(ctx context.Context, stopPath string, onStop context.CancelFunc) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := os.Stat(stopPath); err == nil {
+				onStop()
+				return
+			}
+		}
 	}
 }
 
