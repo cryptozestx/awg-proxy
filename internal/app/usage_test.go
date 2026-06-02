@@ -36,3 +36,11 @@ func TestPrintUsageDoesNotDoublePrefixInjectedVersion(t *testing.T) {
 		t.Fatalf("usage output double-prefixed injected version:\n%s", text)
 	}
 }
+
+func TestPrintUsageMentionsGUI(t *testing.T) {
+	var buf bytes.Buffer
+	PrintUsage(&buf)
+	if !strings.Contains(buf.String(), "gui") {
+		t.Fatalf("usage does not mention 'gui':\n%s", buf.String())
+	}
+}

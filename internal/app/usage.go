@@ -27,6 +27,7 @@ func PrintUsage(w io.Writer) {
 	fmt.Fprintln(w, "\x1b[1;36m│\x1b[0m            keep alive until app is closed              \x1b[1;36m│\x1b[0m")
 	fmt.Fprintln(w, "\x1b[1;36m│\x1b[0m    server  Start persistent proxies in foreground      \x1b[1;36m│\x1b[0m")
 	fmt.Fprintln(w, "\x1b[1;36m│\x1b[0m    tunnel  Route system traffic via native TUN          \x1b[1;36m│\x1b[0m")
+	fmt.Fprintln(w, "\x1b[1;36m│\x1b[0m    gui     Open the macOS management window            \x1b[1;36m│\x1b[0m")
 	fmt.Fprintln(w, "\x1b[1;36m│\x1b[0m                                                        \x1b[1;36m│\x1b[0m")
 	fmt.Fprintln(w, "\x1b[1;36m│\x1b[0m  \x1b[1;33mOptions:\x1b[0m                                              \x1b[1;36m│\x1b[0m")
 	fmt.Fprintln(w, "\x1b[1;36m│\x1b[0m    -c, --config      Path to AmneziaWG .conf file      \x1b[1;36m│\x1b[0m")
@@ -48,6 +49,7 @@ func PrintUsage(w io.Writer) {
 	fmt.Fprintln(w, "\x1b[1;36m│\x1b[0m    awg-proxy app -c vpn.conf -- Telegram               \x1b[1;36m│\x1b[0m")
 	fmt.Fprintln(w, "\x1b[1;36m│\x1b[0m    awg-proxy server -c vpn.conf -s 1080 -h 8080        \x1b[1;36m│\x1b[0m")
 	fmt.Fprintln(w, "\x1b[1;36m│\x1b[0m    awg-proxy tunnel -c vpn.conf --dry-run              \x1b[1;36m│\x1b[0m")
+	fmt.Fprintln(w, "\x1b[1;36m│\x1b[0m    awg-proxy gui                                       \x1b[1;36m│\x1b[0m")
 	fmt.Fprintln(w, "\x1b[1;36m└────────────────────────────────────────────────────────┘\x1b[0m")
 }
 

@@ -146,6 +146,24 @@ exclude_domain = *.guido.st.delimobil.*
 
 `exclude_ip` and `exclude_cidr` add direct routes through the original default gateway. Add one `exclude_domain` entry per line; comma-separated domain lists are not supported. In domain rules, `*` is a whole-label wildcard such as `*.example.*`, not a substring wildcard such as `*example.com`. `exclude_domain` requires tunnel DNS control; it is incompatible with `--no-dns`. When domain rules are enabled, `awg-proxy` snapshots the original system DNS servers before changing DNS, routes those DNS servers outside the tunnel, and uses them only for matching excluded domains; other DNS queries continue to use `[Interface] DNS`. Domain rules work only for applications that use system DNS. Applications using DNS-over-HTTPS or a private resolver may not be bypassed by domain rules.
 
+### macOS management window
+
+`gui` opens a single-window manager for the existing `tunnel` mode: import
+a `.conf`, manage bypass rules, toggle the tunnel on/off. The window is
+shipped inside `awg-proxy-gui.app`, which contains a single Mach-O
+executable — the same `awg-proxy` binary with the new subcommand. No
+helper processes, no second binary.
+
+```bash
+wails build -platform darwin/universal -clean -project gui
+open gui/build/bin/awg-proxy-gui.app
+```
+
+The GUI runs in the user context. The actual tunnel is launched through
+`osascript` elevation, so the user is asked for the administrator
+password once per session. Refer to [`docs/manual-tests.md`](docs/manual-tests.md)
+for the pre-release manual test checklist.
+
 ---
 
 ## Configuration
@@ -168,6 +186,7 @@ Commands:
   app      Start proxies, launch specific macOS app, keep alive until app is closed
   server   Run persistent proxies in the foreground
   tunnel   Route system traffic via native TUN
+  gui      Open the macOS management window
 
 Options:
   -c, --config       Path to AmneziaWG .conf file  (default: amnezia.conf)
